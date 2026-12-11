@@ -157,6 +157,17 @@ test('explicit UnionPay QR is eligible; generic UnionPay is not', () => {
   assert.equal(paymentChannel(transaction({ description: 'Unknown merchant' })).uncertain, true);
 });
 
+test('supplementary card QR cannot earn or claw back Pulse, but mobile payments still qualify', () => {
+  const qr = transaction({ cardType: 'supplementary', description: 'UNIONPAY QR CHN CN' });
+  assert.equal(paymentChannel(qr).nominalRate, '2.4%');
+  assert.equal(calculate([qr]).pulse.used, 0n);
+  assert.equal(calculate([qr], { overrides: { 1: { channel: 'unionpayQr' } } }).totalCny, moneyUnits('2.40'));
+  const refund = { ...qr, id: 'refund', direction: 'credit', category: 'credit' };
+  const mobile = { ...qr, description: 'APPLE PAY CHN CN' };
+  assert.equal(calculate([mobile, refund]).pulse.cashback, moneyUnits('2'));
+  assert.equal(calculate([{ ...qr, cardType: 'primary' }]).pulse.cashback, moneyUnits('2'));
+});
+
 test('unrecognized payment methods earn base and world as ordinary spend without consuming Pulse allowance', () => {
   const records = [transaction({ description: 'Unknown merchant', amount: '100000.00' })];
   const pending = calculate(records);

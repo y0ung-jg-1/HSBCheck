@@ -45,6 +45,14 @@ test('late posted refunds can correct the original month, threshold, rounding an
   assert.equal(dining([{ ...meal, amount: '400.01' }, shop, august], overrides).cashback, moneyUnits('93'));
 });
 
+test('Chinese and English wallet markers exclude ordinary spend unless confirmed', () => {
+  for (const name of ['财付通', '財付通', 'TENPAY', '支付宝', '支付寶', '微信支付', 'WeChat Pay']) {
+    const records = [meal, { ...shop, description: `${name} CHN CN` }];
+    assert.equal(dining(records, { meal: restaurant }).cashback, 0n, name);
+    assert.equal(dining(records, { meal: restaurant, shop: { dining: 'ordinary' } }).cashback, moneyUnits('12'), name);
+  }
+});
+
 test('confirmed holder shares one threshold and Pulse cap while World remains per card', () => {
   const records = [
     { ...meal, rewardCardId: 'a' }, { ...shop, rewardCardId: 'b' },

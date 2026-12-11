@@ -21,6 +21,9 @@ test('merchant display, category search and CSV preserve statement text', () => 
 });
 
 test('wallet-only descriptions and unknown names retain uncertainty', () => {
+  for (const label of ['Tenpay', 'Tenpay Technology Company', '财付通', '財付通']) {
+    assert.equal(purchase(label + ' CHN CN').spendingCategory, '微信');
+  }
   assert.equal(purchase('ALIPAY CHN CN').merchant, '支付宝');
   assert.equal(purchase('ALIPAY * TEST SHOP CHN CN').merchant, '支付宝 * TEST SHOP');
   assert.equal(purchase('ALIPAY CHN CN').spendingCategory, '待分类');

@@ -31,6 +31,7 @@ export const CHANNELS = {
   exclude: { label: '不计返现', pulse: false, nominalRate: '0%' },
 };
 const transactionText = transaction => `${transaction.description || ''}\n${transaction.notes?.join('\n') || ''}`;
+const WALLET_MARKER = /TENPAY|ALIPAY|WECHAT\s*PAY|[财財]付通|支付[宝寶]|微信支付/i;
 const regionNames = new Intl.DisplayNames(['en'], { type: 'region' });
 const countryAliases = { CHN: 'CN', '156': 'CN', HKG: 'HK', '344': 'HK', MAC: 'MO', '446': 'MO', JPN: 'JP', '392': 'JP', USA: 'US', '840': 'US', GBR: 'GB', SGP: 'SG', KOR: 'KR', THA: 'TH', TWN: 'TW', AUS: 'AU', CAN: 'CA', FRA: 'FR', DEU: 'DE', MYS: 'MY', NZL: 'NZ', ITA: 'IT', ESP: 'ES', PRT: 'PT', CHE: 'CH', AUT: 'AT', NLD: 'NL', BEL: 'BE', IRL: 'IE', SWE: 'SE', NOR: 'NO', DNK: 'DK', FIN: 'FI', GRC: 'GR', TUR: 'TR', ARE: 'AE', IDN: 'ID', VNM: 'VN', KHM: 'KH', PHL: 'PH', IND: 'IN', ZAF: 'ZA', BRA: 'BR', MEX: 'MX' };
 function countryRegion(code) {
@@ -75,7 +76,7 @@ function detectPaymentChannel(transaction, override = 'auto') {
     if (pattern.test(text)) return { key, ...CHANNELS[key], uncertain: false, reason: '结单文字包含手机支付标记' };
   }
   if (/(?:UNION\s*PAY|银联|銀聯)/i.test(text) && /\bQR(?:\s*CODE)?\b|二维码|二維碼/i.test(text)) return { key: 'unionpayQr', ...CHANNELS.unionpayQr, uncertain: false, reason: '结单文字同时包含银联及 QR 标记' };
-  const recognized = /TENPAY|ALIPAY|UNION\s*PAY/i.test(text);
+  const recognized = WALLET_MARKER.test(text) || /UNION\s*PAY/i.test(text);
   if (transaction.currency !== 'CNY') return { key: 'baseOnly', label: '港币基础返现', pulse: false, nominalRate: '0.4%', uncertain: false, reason: '港币入账金额按参考汇率折合人民币' };
   return { key: 'standard', ...CHANNELS.standard, uncertain: !recognized, reason: recognized ? '识别为普通钱包 / 银联消费，未见专属支付标记' : '支付方式未识别，已按普通消费计入基础返现及符合条件的赏世界奖赏，未计 PULSE 专属奖赏' };
 }
@@ -83,9 +84,12 @@ function detectPaymentChannel(transaction, override = 'auto') {
 export function paymentChannel(transaction, override = 'auto', details = {}) {
   const channel = detectPaymentChannel(transaction, override);
   const world = worldEligibility(transaction, details);
-  const pulse = channel.pulse && ['CNY', 'HKD'].includes(transaction.currency) && ['CNY', 'MOP'].includes(world.originalCurrency) && ['mainland', 'macau'].includes(world.region);
+  const supplementaryQr = channel.key === 'unionpayQr' && transaction.cardType === 'supplementary';
+  const pulse = channel.pulse && !supplementaryQr && ['CNY', 'HKD'].includes(transaction.currency)
+    && ['CNY', 'MOP'].includes(world.originalCurrency) && ['mainland', 'macau'].includes(world.region);
   const nominalRate = channel.key === 'exclude' ? '0%' : `${0.4 + (world.eligible ? 2 : 0) + (pulse ? 2 : 0)}%`;
   return { ...channel, pulse, world, nominalRate,
+    reason: supplementaryQr ? '银联 QR 仅限主卡，副卡不计 PULSE 专属奖赏' : channel.reason,
     label: !pulse && channel.key !== 'exclude' && transaction.currency === 'HKD' && world.eligible ? '非香港消费' : channel.label };
 }
 
@@ -122,7 +126,7 @@ export function groupRewardCards(transactions, cards = []) {
 export function diningClassification(transaction, channel, override = {}) {
   if (channel.key === 'exclude' || channel.world.region !== 'mainland' || channel.world.originalCurrency !== 'CNY') return 'exclude';
   if (['restaurant', 'ordinary', 'exclude'].includes(override.dining)) return override.dining;
-  const wallet = /TENPAY|ALIPAY|WECHAT\s*PAY|支付宝|微信支付/i.test(transactionText(transaction));
+  const wallet = WALLET_MARKER.test(transactionText(transaction));
   return wallet && !channel.pulse ? 'exclude' : 'ordinary';
 }
 
