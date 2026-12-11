@@ -16,6 +16,7 @@ const rules = [
   [/\bjd (?:platform|merchant)\b/i, '京东商户', '网购'],
   [/\bamazon(?:\.com)?\b/i, '亚马逊', '网购'],
   [/\blawson\b/i, '罗森便利店', '超市便利'],
+  [/^SZ GUANGMING 5968 STORE$/i, '驿站便利店', '超市便利'],
   [/\bcitysuper\b/i, 'City’super 超市', '超市便利'],
   [/\buniqlo\b/i, '优衣库', '零售购物'],
   [/\bmuji\b/i, '无印良品', '零售购物'],
