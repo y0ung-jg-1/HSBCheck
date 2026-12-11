@@ -34,6 +34,11 @@ export default function App() {
   const [selected, setSelected] = useState(null);
   const [password, setPassword] = useState('');
   const [rewardOverrides, setRewardOverrides] = useState({});
+  const [rewardSettings, setRewardSettings] = useState({});
+  const settingsKey = demo ? 'demo' : 'imported';
+  function changeRewardSettings(patch) {
+    setRewardSettings(current => ({ ...current, [settingsKey]: { ...current[settingsKey], ...patch } }));
+  }
   const fileInput = useRef(null);
   const docsRef = useRef([]);
   const controller = useRef(null);
@@ -105,7 +110,7 @@ export default function App() {
   }
   function clear() {
     generation.current++; controller.current?.abort(); busy.current = false; setLoading(false);
-    commitDocuments([]); setDemo(false); setSelected(null); setModal(null); setPassword(''); setRewardOverrides({}); setError(''); resetFilters();
+    commitDocuments([]); setDemo(false); setSelected(null); setModal(null); setPassword(''); setRewardOverrides({}); setRewardSettings({}); setError(''); resetFilters();
     previewUrls.current.forEach(url => URL.revokeObjectURL(url)); previewUrls.current.clear();
     setNotice('已清除本次导入的文件和交易数据。');
   }
@@ -155,7 +160,7 @@ export default function App() {
         {notice && <div className="notice" role="status"><Check size={16}/>{notice}<button aria-label="关闭提示" onClick={() => setNotice('')}><X size={15}/></button></div>}
         {!demo && warningCount > 0 && <div className="review-banner" role="status"><AlertCircle size={18}/><p>{warningCount} 项待核对，请查看结单解析报告。</p></div>}
         {!demo && merged.duplicateCount > 0 && <div className="notice"><Files size={16}/>已合并 {merged.duplicateCount} 笔重复记录。</div>}
-        <RewardsCard records={records} cards={demo ? [] : ready.flatMap(document => document.result.cards || [])} overrides={rewardOverrides} hasData={hasData}/>
+        <RewardsCard settings={rewardSettings[settingsKey]} onSettingsChange={changeRewardSettings} records={records} cards={demo ? [] : ready.flatMap(document => document.result.cards || [])} overrides={rewardOverrides} hasData={hasData}/>
         <section className="overview" aria-labelledby="summary-title"><div className="section-heading"><h2 id="summary-title">{activeFilters ? '筛选结果概览' : '交易概览'}</h2><label className="currency-selector"><span className="sr-only">概览币种</span><select value={summaryCurrency} onChange={event => chooseSummaryCurrency(event.target.value)}>{(currencies.length ? currencies : ['HKD']).map(currency => <option key={currency}>{currency}</option>)}</select><ChevronDown size={13}/></label></div>
           <div className="summary-strip"><div className="summary-cell"><span className="stat-label"><ArrowUpRight size={15}/>支出总额</span><div className="stat-amount"><small>{summaryCurrency}</small>{hasData ? formatAmount(sumAmounts(filtered, 'debit', summaryCurrency), summaryCurrency) : '—'}</div></div><div className="summary-cell"><span className="stat-label"><ArrowDownLeft size={15}/>入账总额</span><div className="stat-amount"><small>{summaryCurrency}</small>{hasData ? formatAmount(sumAmounts(filtered, 'credit', summaryCurrency), summaryCurrency) : '—'}</div></div><div className="summary-cell count-cell"><span className="stat-label"><ReceiptText size={15}/>交易笔数</span><div className="stat-amount">{hasData ? filtered.length : '—'}<small>笔</small></div></div></div>
           {hasData && <SpendingChart records={filtered} currency={summaryCurrency}/>}

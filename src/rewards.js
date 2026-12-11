@@ -2,6 +2,9 @@
 export const MONEY_SCALE = 100000n;
 export const ANNUAL_CAP = 100000n * MONEY_SCALE;
 export const PULSE_HALF_YEAR_CAP = 80000n * MONEY_SCALE;
+export const DINING_START = '2026-07-01';
+export const DINING_END = '2026-12-31';
+export const DINING_THRESHOLD = 1200n * MONEY_SCALE;
 const FX_SCALE = 10000000000n;
 const nonnegative = value => value > 0n ? value : 0n;
 const minimum = (left, right) => left < right ? left : right;
@@ -22,6 +25,8 @@ export function hongKongToday(now = new Date()) {
 export const CHANNELS = {
   standard: { label: '普通人民币消费', pulse: false, nominalRate: '2.4%' },
   applePay: { label: 'Apple Pay', pulse: true, nominalRate: '4.4%' },
+  googlePay: { label: 'Google Pay', pulse: true, nominalRate: '4.4%' },
+  samsungPay: { label: 'Samsung Pay', pulse: true, nominalRate: '4.4%' },
   unionpayQr: { label: 'UnionPay QR', pulse: true, nominalRate: '4.4%' },
   exclude: { label: '不计返现', pulse: false, nominalRate: '0%' },
 };
@@ -64,21 +69,24 @@ export function rewardExclusionReason(transaction) {
 }
 function detectPaymentChannel(transaction, override = 'auto') {
   if (CHANNELS[override]) return { key: override, ...CHANNELS[override], manual: true, uncertain: false, reason: '已手动确认' };
-  if (transaction.currency !== 'CNY') return { key: 'baseOnly', label: '港币基础返现', pulse: false, nominalRate: '0.4%', uncertain: false, reason: '港币子账户入账金额按公开参考汇率折合人民币' };
   const text = `${transaction.description || ''}\n${transaction.notes?.join('\n') || ''}\n${transaction.rawLine || ''}`;
   if (/APPLE[\s-]*PAY/i.test(text)) return { key: 'applePay', ...CHANNELS.applePay, uncertain: false, reason: '结单文字包含 Apple Pay 标记' };
+  for (const [key, pattern] of [['googlePay', /GOOGLE[\s-]*PAY/i], ['samsungPay', /SAMSUNG[\s-]*PAY/i]]) {
+    if (pattern.test(text)) return { key, ...CHANNELS[key], uncertain: false, reason: '结单文字包含手机支付标记' };
+  }
   if (/(?:UNION\s*PAY|银联|銀聯)/i.test(text) && /\bQR(?:\s*CODE)?\b|二维码|二維碼/i.test(text)) return { key: 'unionpayQr', ...CHANNELS.unionpayQr, uncertain: false, reason: '结单文字同时包含银联及 QR 标记' };
   const recognized = /TENPAY|ALIPAY|UNION\s*PAY/i.test(text);
+  if (transaction.currency !== 'CNY') return { key: 'baseOnly', label: '港币基础返现', pulse: false, nominalRate: '0.4%', uncertain: false, reason: '港币入账金额按参考汇率折合人民币' };
   return { key: 'standard', ...CHANNELS.standard, uncertain: !recognized, reason: recognized ? '识别为普通钱包 / 银联消费，未见专属支付标记' : '支付方式未识别，已按普通消费计入基础返现及符合条件的赏世界奖赏，未计 PULSE 专属奖赏' };
 }
 
 export function paymentChannel(transaction, override = 'auto', details = {}) {
   const channel = detectPaymentChannel(transaction, override);
   const world = worldEligibility(transaction, details);
-  const pulse = channel.pulse && transaction.currency === 'CNY' && ['mainland', 'macau'].includes(world.region) && world.eligible === true;
+  const pulse = channel.pulse && ['CNY', 'HKD'].includes(transaction.currency) && ['CNY', 'MOP'].includes(world.originalCurrency) && ['mainland', 'macau'].includes(world.region);
   const nominalRate = channel.key === 'exclude' ? '0%' : `${0.4 + (world.eligible ? 2 : 0) + (pulse ? 2 : 0)}%`;
   return { ...channel, pulse, world, nominalRate,
-    label: channel.key !== 'exclude' && transaction.currency === 'HKD' && world.eligible ? '非香港消费' : channel.label };
+    label: !pulse && channel.key !== 'exclude' && transaction.currency === 'HKD' && world.eligible ? '非香港消费' : channel.label };
 }
 
 export function isPendingTransaction(transaction) {
@@ -110,7 +118,48 @@ export function groupRewardCards(transactions, cards = []) {
   return [...groups.values()].sort((a, b) => Number(a.type === 'supplementary') - Number(b.type === 'supplementary'));
 }
 
-export function calculateRewards(transactions, { today = hongKongToday(), hkdCnyRate = null, overrides = {} } = {}) {
+// 结单不会披露银行认定的餐厅商户编号，只有用户确认后才计餐饮部分。
+export function diningClassification(transaction, channel, override = {}) {
+  if (channel.key === 'exclude' || channel.world.region !== 'mainland' || channel.world.originalCurrency !== 'CNY') return 'exclude';
+  if (['restaurant', 'ordinary', 'exclude'].includes(override.dining)) return override.dining;
+  const wallet = /TENPAY|ALIPAY|WECHAT\s*PAY|支付宝|微信支付/i.test(transactionText(transaction));
+  return wallet && !channel.pulse ? 'exclude' : 'ordinary';
+}
+
+function calculateDining(transactions, registration, today, overrides) {
+  const months = new Map();
+  let cashback = 0n;
+  if (!registration || registration < DINING_START || registration > DINING_END || registration > today || today > DINING_END) return { months, cashback };
+
+  for (const transaction of transactions) {
+    const override = overrides[transaction.id] || {};
+    const credit = transaction.direction === 'credit';
+    const transactionDay = transaction.transactionDay || transaction.day;
+    const day = credit && override.diningOriginalDay ? override.diningOriginalDay : transactionDay;
+    if (day < registration || day > DINING_END || day > transactionDay || day > today ||
+        !transaction.day || transaction.day > today || isPendingTransaction(transaction) || rewardExclusionReason(transaction)) continue;
+    const channel = paymentChannel(transaction, override.channel, override);
+    const classification = diningClassification(transaction, channel, override);
+    if (classification === 'exclude') continue;
+    const key = day.slice(0, 7);
+    const month = months.get(key) || { net: 0n, restaurant: 0n, cashback: 0n };
+    // 人民币子账户按 1:1，港币子账户使用结单折算后的港币金额。
+    const net = moneyUnits(transaction.amount) * (credit ? -1n : 1n);
+    month.net += net;
+    if (classification === 'restaurant') month.restaurant += net;
+    months.set(key, month);
+  }
+  for (const month of months.values()) {
+    if (month.net < DINING_THRESHOLD) continue;
+    const numerator = nonnegative(month.restaurant) * 3n;
+    const wholeRC = (numerator + 100n * MONEY_SCALE - 1n) / (100n * MONEY_SCALE);
+    month.cashback = minimum(80n, wholeRC) * MONEY_SCALE;
+    cashback += month.cashback;
+  }
+  return { months, cashback };
+}
+
+export function calculateRewards(transactions, { today = hongKongToday(), hkdCnyRate = null, overrides = {}, diningRegistration = '' } = {}) {
   const start = `${today.slice(0, 4)}-01-01`;
   const july = `${today.slice(0, 4)}-07-01`;
   const halfIndex = today < july ? 0 : 1;
@@ -119,6 +168,7 @@ export function calculateRewards(transactions, { today = hongKongToday(), hkdCny
   let pulseGross = 0n, worldGross = 0n, worldRefunds = 0n, pulseRefunds = 0n;
   let worldRewarded = 0n, worldReleased = 0n;
   let worldPending = 0, worldConversionPending = 0;
+  let pulseConversionPending = false;
   const validRate = typeof hkdCnyRate === 'number' && Number.isFinite(hkdCnyRate) && hkdCnyRate > 0 && hkdCnyRate < 1000;
   const rate = validRate ? BigInt(Math.round(hkdCnyRate * Number(FX_SCALE))) : null;
   const toCny = amount => rate ? (amount * rate + FX_SCALE / 2n) / FX_SCALE : null;
@@ -143,6 +193,18 @@ export function calculateRewards(transactions, { today = hongKongToday(), hkdCny
     if (channel.uncertain && transaction.direction !== 'credit') unknownChannels++;
     const amount = moneyUnits(transaction.amount);
     const credit = transaction.direction === 'credit';
+    const purchaseDay = transaction.transactionDay || transaction.day;
+    const pulseEligible = channel.pulse && purchaseDay >= start && purchaseDay <= today;
+    // 额度以港币计，澳门元使用结单已折算金额，人民币按参考汇率估算。
+    if (pulseEligible && (!credit || !override.refundBaseOnly)) {
+      const hkd = transaction.currency === 'HKD' ? amount : rate ? (amount * FX_SCALE + rate / 2n) / rate : null;
+      if (hkd === null) pulseConversionPending = true;
+      else if (credit) pulseRefunds += hkd;
+      else {
+        pulseGross += hkd;
+        pulseSpend[purchaseDay < july ? 0 : 1] += hkd;
+      }
+    }
     included++;
     if (channel.world.eligible === null) worldPending++;
     if (channel.world.eligible && (!credit || !override.refundBaseOnly)) {
@@ -163,15 +225,10 @@ export function calculateRewards(transactions, { today = hongKongToday(), hkdCny
     if (credit) {
       cnyRefunds += amount;
       if (!override.refundBaseOnly) {
-        if (channel.pulse) pulseRefunds += amount;
         if (!channel.manual && !channel.pulse) uncertainRefunds++;
       }
     } else {
       cnyGross += amount;
-      if (channel.pulse) {
-        pulseGross += amount;
-        pulseSpend[transaction.day < july ? 0 : 1] += amount;
-      }
     }
   }
   const cnyBase = nonnegative(cnyGross - cnyRefunds) * 4n / 1000n;
@@ -199,9 +256,34 @@ export function calculateRewards(transactions, { today = hongKongToday(), hkdCny
   const pulseClawback = minimum(pulseBeforeRefund, pulseRefunds * 2n / 100n);
   // 全年返现累加两个独立封顶的半年；跨半年退款扣回全年返现，仍不释放任一半年额度。
   const pulse = { ...periods[halfIndex], periods, annualGross: pulseGross, refunds: pulseRefunds,
-    beforeRefund: pulseBeforeRefund, clawback: pulseClawback, cashback: pulseBeforeRefund - pulseClawback,
+    beforeRefund: pulseBeforeRefund, clawback: pulseClawback, conversionPending: pulseConversionPending,
+    cashback: pulseConversionPending ? null : pulseBeforeRefund === pulseClawback ? 0n : toCny(pulseBeforeRefund - pulseClawback),
     nextReset: halfIndex ? `${Number(today.slice(0, 4)) + 1}-01-01` : july };
-  return { start, today, included, pending, excluded, otherCurrency, unknownChannels, uncertainRefunds,
+  const dining = calculateDining(transactions, diningRegistration, today, overrides);
+  return { start, today, included, pending, excluded, otherCurrency, unknownChannels, uncertainRefunds, dining,
     base: { cny: cnyBase, hkd: hkdBase, hkdConvertedCny, totalCny: baseTotal, cnyGross, cnyRefunds, hkdGross, hkdRefunds }, world, pulse,
-    totalCny: baseTotal === null || world.cashback === null ? null : baseTotal + world.cashback + pulse.cashback };
+    totalCny: baseTotal === null || world.cashback === null || pulse.cashback === null ? null : baseTotal + world.cashback + pulse.cashback + dining.cashback };
+}
+
+export function groupRewardHolders(cards, assignments = {}) {
+  const holders = new Map();
+  for (const card of cards) {
+    const id = assignments[card.id] || card.id;
+    if (!holders.has(id)) holders.set(id, { id, cards: [] });
+    holders.get(id).cards.push(card);
+  }
+  return [...holders.values()];
+}
+
+export function holderRewards(cards, settings) {
+  const records = cards.flatMap(card => card.records);
+  const shared = calculateRewards(records, settings);
+  const perCard = cards.length === 1 ? [shared] : cards.map(card => calculateRewards(card.records, { ...settings, diningRegistration: '' }));
+  if (shared.pulse.cashback === null) return { shared, perCard, totalCny: null };
+  let totalCny = shared.pulse.cashback + shared.dining.cashback;
+  for (const { base, world } of perCard) {
+    if (base.totalCny === null || world.cashback === null) return { shared, perCard, totalCny: null };
+    totalCny += base.totalCny + world.cashback;
+  }
+  return { shared, perCard, totalCny };
 }
