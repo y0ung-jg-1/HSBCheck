@@ -5,8 +5,10 @@ import { fetchHkdCnyRate, RATE_URL } from '../src/exchange-rate.js';
 import { mergeStatements } from '../src/statements.js';
 
 const today = '2026-10-16';
-const transaction = (patch = {}) => ({ id: '1', day: '2026-10-01', transactionDay: '2026-09-30', description: 'Alipay CHN CN', merchantCountryCode: 'CN', amount: '100.00', currency: 'CNY', direction: 'debit', category: 'spend', notes: [], ...patch });
-const calculate = (items, settings = {}) => calculateRewards(items, { today, hkdCnyRate: .85, ...settings });
+const transaction = (patch = {}) => ({ id: '1', day: '2026-10-01', transactionDay: patch.day || '2026-09-30', description: 'Alipay CHN CN', merchantCountryCode: 'CN', amount: '100.00', currency: 'CNY', direction: 'debit', category: 'spend', notes: [], ...patch });
+const calculate = (items, settings = {}) => calculateRewards(items, { today, hkdCnyRate: 1, ...settings });
+
+const calculateWithFx = (items, settings = {}) => calculate(items, { hkdCnyRate: .85, ...settings });
 
 test('world includes mainland, Macau and overseas, but rejects Hong Kong regardless of CNY', () => {
   for (const merchantCountryCode of ['CN', 'CHN', '156', 'MO', 'MAC', '446', 'JP', 'JPN', '392', 'US', '840', 'GB', 'SG', 'ZA', 'ITA', 'ARE']) {
@@ -38,14 +40,15 @@ test('world reads statement country suffixes and continuation metadata; explicit
 test('foreign transactions billed in HKD earn world using billed amounts converted to CNY', () => {
   for (const [merchantCountryCode, originalCurrency] of [['JP', 'JPY'], ['MO', 'MOP'], ['CN', 'CNY'], ['US', 'USD']]) {
     const item = transaction({ currency: 'HKD', merchantCountryCode, originalCurrency, notes: ['APPLE PAY'] });
-    const rewards = calculate([item]);
+    const rewards = calculateWithFx([item]);
+    const pulse = ['CN', 'MO'].includes(merchantCountryCode);
     assert.equal(rewardMoney(rewards.world.cashback), '1.70');
-    assert.equal(rewards.world.used, moneyUnits('85.00')); assert.equal(rewards.pulse.used, 0n);
-    assert.equal(rewardMoney(rewards.totalCny), '2.04');
-    assert.equal(paymentChannel(item).nominalRate, '2.4%');
+    assert.equal(rewards.world.used, moneyUnits('85.00')); assert.equal(rewards.pulse.used, pulse ? moneyUnits('100.00') : 0n);
+    assert.equal(rewardMoney(rewards.totalCny), pulse ? '3.74' : '2.04');
+    assert.equal(paymentChannel(item).nominalRate, pulse ? '4.4%' : '2.4%');
   }
   const item = transaction({ currency: 'HKD', merchantCountryCode: 'JP', notes: ['JPY 2000.00'] });
-  assert.equal(rewardMoney(calculate([item]).world.cashback), '1.70');
+  assert.equal(rewardMoney(calculateWithFx([item]).world.cashback), '1.70');
   assert.equal(worldEligibility({ ...item, notes: ['ORIGINAL CURRENCY: JPY'] }).eligible, true);
 });
 
@@ -58,21 +61,21 @@ test('Hong Kong merchants and original HKD transactions never earn world, even w
 
 test('missing world metadata defaults to world and manual region or currency corrections take priority', () => {
   const item = transaction({ merchantCountryCode: '', description: 'ALIPAY' });
-  const pending = calculate([item]);
+  const pending = calculateWithFx([item]);
   assert.equal(pending.world.pending, 0); assert.equal(pending.world.used, moneyUnits('100.00'));
   assert.equal(rewardMoney(pending.base.totalCny), '0.40');
   assert.equal(rewardMoney(pending.totalCny), '2.40');
   assert.equal(pending.pulse.used, 0n);
   assert.match(worldEligibility(item).reason, /默认计入/);
   const overrides = { 1: { merchantRegion: 'macau' } };
-  assert.equal(rewardMoney(calculate([item], { overrides }).world.cashback), '2.00');
+  assert.equal(rewardMoney(calculateWithFx([item], { overrides }).world.cashback), '2.00');
   assert.equal(paymentChannel(item, 'auto', overrides[1]).nominalRate, '2.4%');
   const hkBilled = { ...item, currency: 'HKD', merchantCountryCode: 'JP' };
-  assert.equal(calculate([hkBilled]).world.pending, 0);
-  assert.equal(rewardMoney(calculate([hkBilled]).totalCny), '2.04');
-  assert.equal(rewardMoney(calculate([hkBilled], { overrides: { 1: { originalCurrency: 'FOREIGN' } } }).world.cashback), '1.70');
-  assert.equal(calculate([hkBilled], { overrides: { 1: { originalCurrency: 'HKD' } } }).world.used, 0n);
-  assert.equal(calculate([item], { overrides: { 1: { merchantRegion: 'hongKong' } } }).world.used, 0n);
+  assert.equal(calculateWithFx([hkBilled]).world.pending, 0);
+  assert.equal(rewardMoney(calculateWithFx([hkBilled]).totalCny), '2.04');
+  assert.equal(rewardMoney(calculateWithFx([hkBilled], { overrides: { 1: { originalCurrency: 'FOREIGN' } } }).world.cashback), '1.70');
+  assert.equal(calculateWithFx([hkBilled], { overrides: { 1: { originalCurrency: 'HKD' } } }).world.used, 0n);
+  assert.equal(calculateWithFx([item], { overrides: { 1: { merchantRegion: 'hongKong' } } }).world.used, 0n);
   assert.equal(worldEligibility({ ...item, description: 'EXAMPLE HKG HK' }, { merchantRegion: 'overseas' }).eligible, true);
 });
 
@@ -91,7 +94,7 @@ test('statement suffixes read country before optional currency and amount using 
     const item = transaction({ merchantCountryCode: '', description, currency });
     const world = worldEligibility(item);
     assert.deepEqual([world.region, world.originalCurrency, world.eligible], [region, originalCurrency, eligible], description);
-    const rewards = calculate([item]);
+    const rewards = calculateWithFx([item]);
     assert.equal(rewardMoney(rewards.totalCny), eligible ? currency === 'CNY' ? '2.40' : '2.04' : currency === 'CNY' ? '0.40' : '0.34', description);
     assert.equal(rewards.pulse.used, 0n);
   }
@@ -104,30 +107,30 @@ test('statement suffixes read country before optional currency and amount using 
 test('unknown country codes default to world without being treated as mainland or Macau for Pulse', () => {
   for (const merchantCountryCode of ['', 'XXX', 'KHM']) {
     const item = transaction({ merchantCountryCode, description: 'EXAMPLE STORE', notes: ['APPLE PAY'] });
-    const rewards = calculate([item]);
+    const rewards = calculateWithFx([item]);
     assert.equal(rewardMoney(rewards.totalCny), '2.40');
     assert.equal(rewards.world.used, moneyUnits('100.00')); assert.equal(rewards.pulse.used, 0n);
   }
   const spend = transaction({ merchantCountryCode: '', description: 'EXAMPLE STORE', currency: 'HKD' });
   const refund = { ...spend, id: 'refund', direction: 'credit', category: 'credit' };
-  const rewards = calculate([spend, refund]);
+  const rewards = calculateWithFx([spend, refund]);
   assert.equal(rewards.totalCny, 0n); assert.equal(rewards.world.used, 0n);
   assert.equal(rewardMoney(rewards.world.clawback), '1.70');
-  assert.equal(calculate([spend], { hkdCnyRate: null }).world.cashback, null);
+  assert.equal(calculateWithFx([spend], { hkdCnyRate: null }).world.cashback, null);
 });
 
 test('foreign HKD refunds claw back World cashback and restore converted allowance; missing FX remains unknown', () => {
   const spend = transaction({ currency: 'HKD', merchantCountryCode: 'JP', originalCurrency: 'JPY' });
   const refund = { ...spend, id: 'refund', direction: 'credit', category: 'credit' };
-  const rewards = calculate([spend, refund]);
+  const rewards = calculateWithFx([spend, refund]);
   assert.equal(rewards.world.used, 0n); assert.equal(rewards.world.remaining, ANNUAL_CAP);
   assert.equal(rewards.world.cashback, 0n);
   assert.equal(rewards.world.clawback, moneyUnits('1.70')); assert.equal(rewards.totalCny, 0n);
-  assert.equal(rewardMoney(calculate([spend, refund], { overrides: { refund: { refundBaseOnly: true } } }).world.cashback), '1.70');
-  const missingFx = calculate([spend], { hkdCnyRate: null });
+  assert.equal(rewardMoney(calculateWithFx([spend, refund], { overrides: { refund: { refundBaseOnly: true } } }).world.cashback), '1.70');
+  const missingFx = calculateWithFx([spend], { hkdCnyRate: null });
   assert.equal(missingFx.world.conversionPending, 1); assert.equal(missingFx.world.cashback, null); assert.equal(missingFx.totalCny, null);
   for (const patch of [{ status: 'pending' }, { category: 'fee' }]) {
-    assert.equal(calculate([{ ...spend, ...patch }]).world.used, 0n);
+    assert.equal(calculateWithFx([{ ...spend, ...patch }]).world.used, 0n);
   }
 });
 
@@ -152,6 +155,17 @@ test('explicit UnionPay QR is eligible; generic UnionPay is not', () => {
     assert.equal(paymentChannel(transaction({ description })).uncertain, false);
   }
   assert.equal(paymentChannel(transaction({ description: 'Unknown merchant' })).uncertain, true);
+});
+
+test('supplementary card QR cannot earn or claw back Pulse, but mobile payments still qualify', () => {
+  const qr = transaction({ cardType: 'supplementary', description: 'UNIONPAY QR CHN CN' });
+  assert.equal(paymentChannel(qr).nominalRate, '2.4%');
+  assert.equal(calculate([qr]).pulse.used, 0n);
+  assert.equal(calculate([qr], { overrides: { 1: { channel: 'unionpayQr' } } }).totalCny, moneyUnits('2.40'));
+  const refund = { ...qr, id: 'refund', direction: 'credit', category: 'credit' };
+  const mobile = { ...qr, description: 'APPLE PAY CHN CN' };
+  assert.equal(calculate([mobile, refund]).pulse.cashback, moneyUnits('2'));
+  assert.equal(calculate([{ ...qr, cardType: 'primary' }]).pulse.cashback, moneyUnits('2'));
 });
 
 test('unrecognized payment methods earn base and world as ordinary spend without consuming Pulse allowance', () => {
@@ -233,12 +247,12 @@ test('pending spend cannot exhaust allowance needed by confirmed spend', () => {
   assert.equal(rewards.world.used, moneyUnits('500.00')); assert.equal(rewards.pulse.used, moneyUnits('500.00'));
 });
 test('local HKD receives 0.4% base reward, converted to CNY in the correct direction', () => {
-  const rewards = calculate([transaction({ currency: 'HKD', merchantCountryCode: 'HK', originalCurrency: 'HKD', notes: ['APPLE PAY'] })]);
+  const rewards = calculateWithFx([transaction({ currency: 'HKD', merchantCountryCode: 'HK', originalCurrency: 'HKD', notes: ['APPLE PAY'] })]);
   assert.equal(rewardMoney(rewards.base.hkd), '0.40');
   assert.equal(rewardMoney(rewards.base.totalCny), '0.34');
   assert.equal(rewards.world.used, 0n); assert.equal(rewards.pulse.used, 0n);
 });
-test('world stops at CNY 100000 and Pulse at CNY 80000 while base remains unlimited', () => {
+test('world stops at CNY 100000 and Pulse at HKD 80000 while base remains unlimited', () => {
   const rewards = calculate([transaction({ amount: '100000.00', notes: ['APPLE PAY'] })]);
   assert.equal(rewards.world.used, ANNUAL_CAP); assert.equal(rewards.pulse.used, PULSE_HALF_YEAR_CAP);
   assert.equal(rewards.world.progress, 100); assert.equal(rewards.pulse.remaining, 0n);
@@ -291,7 +305,7 @@ test('Pulse resets on July 1 while annual cashback retains both independently ca
   assert.equal(january.pulse.nextReset, '2027-07-01');
 });
 
-test('Pulse uses posting date at the half-year boundary and refunds never restore either half', () => {
+test('Pulse uses transaction date at the half-year boundary and refunds never restore either half', () => {
   const spend = transaction({ id: 'spend', day: '2026-06-30', amount: '80000.00', notes: ['APPLE PAY'] });
   const refund = transaction({ id: 'refund', day: '2026-07-01', direction: 'credit', category: 'credit', amount: '10000.00', notes: ['APPLE PAY'] });
   const rewards = calculate([spend, refund]);
@@ -299,10 +313,10 @@ test('Pulse uses posting date at the half-year boundary and refunds never restor
   assert.equal(rewards.world.remaining, moneyUnits('30000.00'));
   assert.equal(rewards.pulse.periods[0].remaining, 0n); assert.equal(rewards.pulse.remaining, PULSE_HALF_YEAR_CAP);
   const boundary = calculate([transaction({ day: '2026-07-01', transactionDay: '2026-06-30', notes: ['APPLE PAY'] })]);
-  assert.equal(boundary.pulse.periods[0].used, 0n); assert.equal(boundary.pulse.periods[1].used, moneyUnits('100.00'));
+  assert.equal(boundary.pulse.periods[0].used, moneyUnits('100.00')); assert.equal(boundary.pulse.periods[1].used, 0n);
 });
 
-test('primary and supplementary cards have independent base, world and half-year Pulse rewards', () => {
+test('separately held primary and supplementary cards have independent rewards', () => {
   const records = [
     transaction({ id: 'main', rewardCardId: 'main', cardType: 'primary', amount: '100000.00', notes: ['APPLE PAY'] }),
     transaction({ id: 'sup1', rewardCardId: 'sup1', cardType: 'supplementary', amount: '100000.00', notes: ['APPLE PAY'] }),
@@ -313,7 +327,7 @@ test('primary and supplementary cards have independent base, world and half-year
   const groups = groupRewardCards(records);
   assert.deepEqual(groups.map(group => group.type), ['primary', 'supplementary', 'supplementary']);
   const [main, first, second] = groups.map(group => calculate(group.records));
-  assert.equal(rewardMoney(main.totalCny), '4000.00'); assert.equal(rewardMoney(first.totalCny), '4003.40');
+  assert.equal(rewardMoney(main.totalCny), '4000.00'); assert.equal(rewardMoney(first.totalCny), '4004.00');
   assert.equal(second.totalCny, 0n); assert.equal(second.world.used, 0n);
   assert.equal(main.world.used, ANNUAL_CAP); assert.equal(first.world.used, ANNUAL_CAP);
   const corrected = calculate(groups[2].records, { overrides: { sup2: { channel: 'exclude' }, refund: { channel: 'exclude' } } });

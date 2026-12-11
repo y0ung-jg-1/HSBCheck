@@ -15,4 +15,8 @@ if (!existsSync(stamp) || readFileSync(stamp, 'utf8') !== version) {
   writeFileSync(stamp, version);
 }
 cpSync(join(pdfRoot, 'LICENSE'), join(output, 'LICENSE'));
-export default defineConfig({ esbuild: { jsx: 'automatic' } });
+export default defineConfig({
+  esbuild: { jsx: 'automatic' },
+  // 结单由浏览器直接读取，避免开发服务器监听 Windows 上被独占打开的 PDF。
+  server: { watch: { ignored: /\.pdf$/i } },
+});
