@@ -26,7 +26,7 @@ const rules = [
   [/\bapple\.com\/bill\b/i, '苹果数字服务', '数字服务'],
   [/\bspotify premium\b/i, 'Spotify 音乐会员', '数字服务'],
   [/^tencent$/i, '腾讯', '待分类'],
-  [/^tenpay(?: technology company)?$/i, '财付通', '待分类'],
+  [/^(?:tenpay(?: technology company)?|财付通)$/i, '财付通', '微信'],
   [/^alipay$/i, '支付宝', '待分类'],
   [/^unionpay(?: merchant)?$/i, '银联商户', '待分类'],
 ];
